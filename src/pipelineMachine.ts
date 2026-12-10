@@ -82,7 +82,9 @@ const pipelineMachine = setup({
 
         const pixelizedWidth = Math.floor(width / pixelizeScale)
         const pixelizedHeight = Math.floor(height / pixelizeScale)
-        const delayNs = delaySeconds * SEC
+        const delayNs = Math.round(delaySeconds * SEC)
+        // gst-kit truncates numbers to 32 bits when setting uint64 properties.
+        const delayThreshold = BigInt(delayNs)
 
         const bufferQueue = `
           queue
@@ -203,10 +205,10 @@ const pipelineMachine = setup({
             } else if (msg.type === 'stream-start') {
               pipeline
                 .getElementByName('maindelayqueue')
-                ?.setElementProperty('min-threshold-time', delayNs)
+                ?.setElementProperty('min-threshold-time', delayThreshold)
               pipeline
                 .getElementByName('auxdelayqueue')
-                ?.setElementProperty('min-threshold-time', delayNs)
+                ?.setElementProperty('min-threshold-time', delayThreshold)
               sendBack({ type: 'PIPELINE_STARTED' })
             }
           }
