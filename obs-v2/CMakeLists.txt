@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StreamdelayV2 VERSION 2.4.0 LANGUAGES CXX)
+project(StreamdelayV2 VERSION 2.5.1 LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "This build targets Windows x64 with MSVC.")

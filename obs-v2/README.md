@@ -4,14 +4,14 @@ Video delay for OBS Studio 33.0.3 on Windows x64. Requires the standard OBS Virt
 
 ## Install
 
-Close OBS. Copy **streamdelay-v2** from the ZIP to **%ProgramData%\obs-studio\plugins**, or the **plugins** folder in portable OBS. Open **Docks → Streamdelay**.
+Close OBS. Copy **streamdelay-v2** from the ZIP to **%ProgramData%\obs-studio\plugins**, or the **plugins** folder in portable OBS. Open **Docks → Streamdelay**. OBS remembers the dock’s position and visibility after restart.
 
 ## Use
 
 - The gear beside **Arm camera** opens delay (1–120 s, default 30), buffer resolution, and JPEG quality. Changes apply on the next arm.
-- Use **Arm camera**, then select **OBS Virtual Camera** in the receiving app. Video starts after the set delay.
+- Click **Arm camera**. The button counts down in seconds, then reads **LIVE**. Select **OBS Virtual Camera** in the receiving app.
 - **Pixelation** toggles the effect. Its gear opens the strength slider. Changes apply live.
-- **CUT FEED** stops the camera and clears the buffer. Profile or scene collection changes also cut the feed. Arm again to resume.
+- **CUT FEED** stops the camera and clears the buffer, including during the countdown. Profile or scene collection changes also cut the feed. Arm again to resume.
 - **Streamdelay CUT FEED** is unassigned in **Settings → Hotkeys**. For background use, set **Settings → Advanced → Hotkeys → Hotkey Focus Behavior** to **Never disable hotkeys**.
 
 The buffer holds up to 256 MiB at up to 720p and 30 fps. Lower resolution or quality if it fills. The regular OBS camera uses its own routing. A receiving app can retain frames already delivered.
