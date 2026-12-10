@@ -20,6 +20,7 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -34,6 +35,7 @@ constexpr auto cutHotkeyName = "Streamdelay.CutFeed";
 constexpr auto virtualCameraId = "virtualcam_output";
 constexpr uint64_t secondNs = 1'000'000'000;
 constexpr uint64_t captureTimeoutNs = 2 * secondNs;
+constexpr auto blankStatus = " ";
 
 QString settingsPath()
 {
@@ -50,6 +52,8 @@ struct BufferSettings {
   bool operator==(const BufferSettings &) const = default;
 };
 
+enum class CameraState { Idle, Started, Stopping, Stopped };
+
 class StreamdelayDock final : public QWidget {
 public:
   StreamdelayDock()
@@ -57,7 +61,7 @@ public:
     setObjectName("streamdelayV2");
     auto *layout = new QVBoxLayout(this);
     status_.setObjectName("streamdelayStatus");
-    status_.setWordWrap(true);
+    status_.setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     layout->addWidget(&status_);
 
     cut_.setObjectName("streamdelayCut");
@@ -131,7 +135,7 @@ public:
     timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, [this] { updateCamera(); });
     connect(&arm_, &QPushButton::clicked, this, [this] { armCamera(); });
-    connect(&cut_, &QPushButton::clicked, this, [this] { cutCamera("Cut. Buffer empty."); });
+    connect(&cut_, &QPushButton::clicked, this, [this] { cutCamera(blankStatus); });
     connect(&settings_, &QToolButton::toggled, this, [this](bool open) {
       settings_.setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
       options_.setVisible(open);
@@ -158,7 +162,7 @@ public:
   {
     if (cutHotkey_ != OBS_INVALID_HOTKEY_ID)
       obs_hotkey_unregister(cutHotkey_);
-    cutCamera("Camera off");
+    cutIfArmed(blankStatus);
     // The Windows output finishes a stop on the next frame it receives.
     for (int attempt = 0; camera_ && obs_output_active(camera_) && attempt < 40; ++attempt) {
       sendFrame({});
@@ -167,6 +171,12 @@ public:
     if (camera_ && obs_output_active(camera_))
       obs_output_end_data_capture(camera_);
     releaseCamera();
+  }
+
+  void cutIfArmed(const char *message)
+  {
+    if (buffer_)
+      cutCamera(message);
   }
 
   void loadCutHotkey()
@@ -183,6 +193,12 @@ public:
   }
 
 private:
+  template<CameraState state>
+  static void cameraSignal(void *data, calldata_t *)
+  {
+    static_cast<StreamdelayDock *>(data)->cameraState_.store(state);
+  }
+
   static void cutHotkeyPressed(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
   {
     if (pressed) {
@@ -241,6 +257,10 @@ private:
   {
     if (buffer_ || camera_)
       return;
+    if (obs_frontend_virtualcam_active()) {
+      status_.setText("Stop OBS Virtual Camera");
+      return;
+    }
     if (!QImageWriter::supportedImageFormats().contains("jpeg") &&
         !QImageWriter::supportedImageFormats().contains("jpg")) {
       status_.setText("OBS JPEG support is unavailable.");
@@ -285,6 +305,10 @@ private:
       return;
     }
     obs_output_set_media(camera_, video_, nullptr);
+    auto *handler = obs_output_get_signal_handler(camera_);
+    signal_handler_connect(handler, "start", cameraSignal<CameraState::Started>, this);
+    signal_handler_connect(handler, "stopping", cameraSignal<CameraState::Stopping>, this);
+    signal_handler_connect(handler, "stop", cameraSignal<CameraState::Stopped>, this);
     try {
       buffer_ = std::make_unique<DelayBuffer>(armedSettings_.delaySeconds * secondNs, armedSettings_.quality);
     } catch (...) {
@@ -293,8 +317,6 @@ private:
       return;
     }
 
-    if (obs_frontend_virtualcam_active())
-      obs_frontend_stop_virtualcam();
     lockBuiltInControls();
 
     video_scale_info conversion{};
@@ -316,9 +338,10 @@ private:
   void cutCamera(const char *message)
   {
     const bool wasArmed = static_cast<bool>(buffer_);
-    status_.setText(message);
+    stopStatus_ = message;
     if (camera_ && obs_output_active(camera_)) {
-      obs_output_force_stop(camera_);
+      if (cameraState_.load() == CameraState::Started)
+        obs_output_force_stop(camera_);
       sendFrame({});
     }
     if (obs_frontend_virtualcam_active())
@@ -328,10 +351,19 @@ private:
       buffer_.reset();
     }
     if (wasArmed)
-      blog(LOG_INFO, "[streamdelay-v2] Cut: delayed frames discarded (%s)", message);
+      blog(LOG_INFO, "[streamdelay-v2] Cut: %s",
+           message == blankStatus ? "delayed frames discarded" : message);
 
-    if (!camera_ || !obs_output_active(camera_))
+    if (cameraStopped())
       finishStop();
+    else
+      status_.setText("Stopping");
+  }
+
+  bool cameraStopped() const
+  {
+    return !obs_output_active(camera_) &&
+           (!cameraStarted_ || cameraState_.load() == CameraState::Stopped);
   }
 
   void finishStop()
@@ -340,12 +372,17 @@ private:
     unlockBuiltInControls();
     timer_.stop();
     arm_.setEnabled(true);
+    status_.setText(stopStatus_);
     refreshSettings();
   }
 
   void releaseCamera()
   {
     if (camera_) {
+      auto *handler = obs_output_get_signal_handler(camera_);
+      signal_handler_disconnect(handler, "start", cameraSignal<CameraState::Started>, this);
+      signal_handler_disconnect(handler, "stopping", cameraSignal<CameraState::Stopping>, this);
+      signal_handler_disconnect(handler, "stop", cameraSignal<CameraState::Stopped>, this);
       obs_output_release(camera_);
       camera_ = nullptr;
     }
@@ -354,32 +391,39 @@ private:
       video_ = nullptr;
     }
     cameraStarted_ = false;
+    cameraState_ = CameraState::Idle;
+  }
+
+  void cutOnCameraError(const char *message)
+  {
+    if (const char *error = obs_output_get_last_error(camera_); error && *error)
+      blog(LOG_WARNING, "[streamdelay-v2] %s: %s", message, error);
+    cutCamera(message);
   }
 
   void updateCamera()
   {
     if (!buffer_) {
-      if (camera_ && obs_output_active(camera_))
-        sendFrame({});
-      else
+      if (cameraStopped())
         finishStop();
+      else
+        sendFrame({});
       return;
     }
     if (obs_frontend_virtualcam_active()) {
-      cutCamera("OBS camera was started separately. Feed cut.");
+      cutCamera("OBS Virtual Camera conflict");
       return;
     }
 
     const auto now = os_gettime_ns();
     const auto state = buffer_->snapshot();
     if (state.fault != DelayBuffer::Fault::None) {
-      cutCamera(state.fault == DelayBuffer::Fault::Storage ? "Buffer full. Feed cut. Lower resolution or quality."
-                                                        : "Video buffer failed. Feed cut.");
+      cutCamera(state.fault == DelayBuffer::Fault::Storage ? "Buffer full" : "Buffer failed");
       return;
     }
     const auto lastCapture = state.lastCapture ? state.lastCapture : armedAt_;
     if (now > lastCapture && now - lastCapture > captureTimeoutNs) {
-      cutCamera("OBS video stopped. Feed cut.");
+      cutCamera("OBS video stopped");
       return;
     }
     const auto delayNs = buffer_->delayNs();
@@ -390,20 +434,21 @@ private:
       return;
     }
     if (now > state.playbackCapture && now - state.playbackCapture > delayNs + captureTimeoutNs) {
-      cutCamera("Delayed video stopped. Feed cut.");
+      cutCamera("Delayed video stopped");
       return;
     }
 
     if (!cameraStarted_) {
-      if (!obs_output_start(camera_)) {
-        cutCamera("Virtual camera could not start. Feed cut.");
+      if (!obs_output_start(camera_) || !obs_output_active(camera_)) {
+        cutOnCameraError("Camera start failed");
         return;
       }
       cameraStarted_ = true;
       blog(LOG_INFO, "[streamdelay-v2] Virtual camera running from the %d-second buffer",
            armedSettings_.delaySeconds);
-    } else if (!obs_output_active(camera_)) {
-      cutCamera("Virtual camera stopped. Feed cut.");
+    }
+    if (cameraState_.load() != CameraState::Started || !obs_output_active(camera_)) {
+      cutOnCameraError("Camera stopped");
       return;
     }
 
@@ -414,7 +459,7 @@ private:
                            Qt::IgnoreAspectRatio, Qt::FastTransformation)
                 .scaled(width_, height_, Qt::IgnoreAspectRatio, Qt::FastTransformation);
       if (frame.isNull()) {
-        cutCamera("Pixelation failed. Feed cut.");
+        cutCamera("Pixelation failed");
         return;
       }
     }
@@ -461,7 +506,7 @@ private:
     }
   }
 
-  QLabel status_{"Camera off · Buffer empty"};
+  QLabel status_{blankStatus};
   QPushButton cut_{"CUT FEED"};
   QPushButton arm_{"Arm camera"};
   QPushButton pixelate_{"Pixelation off"};
@@ -484,7 +529,9 @@ private:
   std::unique_ptr<DelayBuffer> buffer_;
   video_t *video_ = nullptr;
   obs_output_t *camera_ = nullptr;
+  std::atomic<CameraState> cameraState_{CameraState::Idle};
   bool cameraStarted_ = false;
+  QString stopStatus_{blankStatus};
   int width_ = 0;
   int height_ = 0;
   uint64_t armedAt_ = 0;
@@ -499,7 +546,14 @@ void frontendEvent(obs_frontend_event event, void *)
     if (!obs_frontend_add_dock_by_id(dockId, "Streamdelay", dock))
       delete dock.data();
   } else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGED && dock) {
+    dock->cutIfArmed("Profile changed");
     dock->loadCutHotkey();
+  } else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGING && dock) {
+    dock->cutIfArmed("Profile changed");
+  } else if (event == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING && dock) {
+    dock->cutIfArmed("Scene collection changed");
+  } else if (event == OBS_FRONTEND_EVENT_VIRTUALCAM_STARTED && dock) {
+    dock->cutIfArmed("OBS Virtual Camera conflict");
   } else if (event == OBS_FRONTEND_EVENT_EXIT && dock) {
     obs_frontend_remove_dock(dockId);
     delete dock.data();
