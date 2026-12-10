@@ -9,8 +9,6 @@
 
 class DelayBuffer {
 public:
-  static constexpr uint64_t delayNs = 30'000'000'000;
-
   enum class Fault { None, Storage, Codec };
 
   struct Snapshot {
@@ -21,14 +19,17 @@ public:
     Fault fault = Fault::None;
   };
 
-  DelayBuffer();
+  DelayBuffer(uint64_t delayNs, int quality);
   ~DelayBuffer();
+  uint64_t delayNs() const { return delayNs_; }
   void enqueue(QImage image, uint64_t capturedAt);
   Snapshot snapshot();
 
 private:
   void process();
 
+  const uint64_t delayNs_;
+  const int quality_;
   std::mutex mutex_;
   std::condition_variable wake_;
   bool stopping_ = false;

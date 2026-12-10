@@ -15,8 +15,10 @@ struct CompressedFrame {
 };
 }
 
-DelayBuffer::DelayBuffer()
-  : worker_([this] {
+DelayBuffer::DelayBuffer(uint64_t delayNs, int quality)
+  : delayNs_(delayNs),
+    quality_(quality),
+    worker_([this] {
       try {
         process();
       } catch (...) {
@@ -82,14 +84,14 @@ void DelayBuffer::process()
 
     QByteArray jpeg;
     QBuffer target(&jpeg);
-    if (!target.open(QIODevice::WriteOnly) || !captured.save(&target, "JPEG", 72)) {
+    if (!target.open(QIODevice::WriteOnly) || !captured.save(&target, "JPEG", quality_)) {
       std::lock_guard lock(mutex_);
       state_.fault = Fault::Codec;
       return;
     }
 
     CompressedFrame next;
-    while (!frames.empty() && capturedAt - frames.front().capturedAt >= delayNs) {
+    while (!frames.empty() && capturedAt - frames.front().capturedAt >= delayNs_) {
       bytes -= frames.front().jpeg.size();
       next = std::move(frames.front());
       frames.pop_front();

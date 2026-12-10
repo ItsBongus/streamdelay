@@ -6,12 +6,14 @@
 #include <media-io/video-frame.h>
 #include <util/platform.h>
 
-#include <QApplication>
+#include <QComboBox>
 #include <QImageWriter>
 #include <QLabel>
 #include <QPointer>
 #include <QPushButton>
+#include <QSettings>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -28,7 +30,23 @@ OBS_DECLARE_MODULE()
 namespace {
 constexpr auto dockId = "streamdelay-v2";
 constexpr auto virtualCameraId = "virtualcam_output";
-constexpr uint64_t captureTimeoutNs = 2'000'000'000;
+constexpr uint64_t secondNs = 1'000'000'000;
+constexpr uint64_t captureTimeoutNs = 2 * secondNs;
+
+QString settingsPath()
+{
+  char *path = obs_module_config_path("settings.ini");
+  const auto name = QString::fromUtf8(path);
+  bfree(path);
+  return name;
+}
+
+struct BufferSettings {
+  int delaySeconds = 30;
+  QSize resolution = {1280, 720};
+  int quality = 72;
+  bool operator==(const BufferSettings &) const = default;
+};
 
 class StreamdelayDock final : public QWidget {
 public:
@@ -58,18 +76,51 @@ public:
     controls->addWidget(&pixelate_, 1);
     layout->addLayout(controls);
 
-    settings_.setText("Pixelation settings");
+    settings_.setObjectName("streamdelaySettings");
     settings_.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     settings_.setArrowType(Qt::RightArrow);
     settings_.setCheckable(true);
     layout->addWidget(&settings_);
     auto *options = new QVBoxLayout(&options_);
+    options->setContentsMargins(4, 4, 4, 4);
+
+    delay_.setObjectName("streamdelayDelaySeconds");
+    delay_.setAccessibleName("Delay in seconds");
+    delay_.setRange(1, 120);
+    delay_.setSuffix(" s");
+    delay_.setKeyboardTracking(false);
+    delaySlider_.setAccessibleName("Delay in seconds");
+    delaySlider_.setRange(delay_.minimum(), delay_.maximum());
+    delaySlider_.setTracking(false);
+    auto *delayRow = new QHBoxLayout;
+    delayRow->addWidget(&delaySlider_, 1);
+    delayRow->addWidget(&delay_);
+    options->addWidget(new QLabel("Delay"));
+    options->addLayout(delayRow);
+
+    resolution_.setObjectName("streamdelayResolution");
+    resolution_.setAccessibleName("Buffer resolution");
+    resolution_.addItem("720p", QSize(1280, 720));
+    resolution_.addItem("480p", QSize(854, 480));
+    resolution_.addItem("360p", QSize(640, 360));
+    resolution_.setToolTip("A lower resolution uses less buffer memory.");
+    options->addWidget(new QLabel("Buffer resolution"));
+    options->addWidget(&resolution_);
+
+    quality_.setObjectName("streamdelayQuality");
+    quality_.setAccessibleName("Buffer quality");
+    quality_.setRange(35, 90);
+    quality_.setToolTip("Lower JPEG quality uses less buffer memory.");
+    options->addWidget(&qualityLabel_);
+    options->addWidget(&quality_);
+
     strength_.setObjectName("streamdelayStrength");
     strength_.setRange(4, 64);
-    strength_.setValue(20);
     strength_.setAccessibleName("Pixelation strength");
     options->addWidget(&strengthLabel_);
     options->addWidget(&strength_);
+    nextArmNote_.setWordWrap(true);
+    options->addWidget(&nextArmNote_);
     options_.hide();
     layout->addWidget(&options_);
     layout->addStretch();
@@ -78,16 +129,23 @@ public:
     connect(&timer_, &QTimer::timeout, this, [this] { updateCamera(); });
     connect(&arm_, &QPushButton::clicked, this, [this] { armCamera(); });
     connect(&cut_, &QPushButton::clicked, this, [this] { cutCamera("Cut. Buffer empty."); });
-    connect(&pixelate_, &QPushButton::toggled, this, [this](bool enabled) {
-      pixelate_.setText(enabled ? "Pixelation on" : "Pixelation off");
-    });
     connect(&settings_, &QToolButton::toggled, this, [this](bool open) {
       settings_.setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
       options_.setVisible(open);
     });
-    connect(&strength_, &QSlider::valueChanged, this, [this](int size) {
-      strengthLabel_.setText(QString("Strength   %1 px").arg(size));
-    });
+
+    restoreSettings();
+    connect(&delaySlider_, &QSlider::valueChanged, &delay_, &QSpinBox::setValue);
+    connect(&delay_, &QSpinBox::valueChanged, &delaySlider_, &QSlider::setValue);
+    const auto changed = [this] {
+      refreshSettings();
+      saveSettings();
+    };
+    connect(&delay_, &QSpinBox::valueChanged, this, changed);
+    connect(&resolution_, &QComboBox::currentIndexChanged, this, changed);
+    connect(&quality_, &QSlider::valueChanged, this, changed);
+    connect(&strength_, &QSlider::valueChanged, this, changed);
+    connect(&pixelate_, &QPushButton::toggled, this, changed);
   }
 
   ~StreamdelayDock() override
@@ -104,6 +162,43 @@ public:
   }
 
 private:
+  BufferSettings selectedBuffer() const
+  {
+    return {delay_.value(), resolution_.currentData().toSize(), quality_.value()};
+  }
+
+  void restoreSettings()
+  {
+    const BufferSettings defaults;
+    delay_.setValue(preferences_.value("delaySeconds", defaults.delaySeconds).toInt());
+    delaySlider_.setValue(delay_.value());
+    const int match = resolution_.findData(preferences_.value("resolution", defaults.resolution));
+    resolution_.setCurrentIndex(std::max(match, 0));
+    quality_.setValue(preferences_.value("bufferQuality", defaults.quality).toInt());
+    strength_.setValue(preferences_.value("pixelationStrength", 20).toInt());
+    pixelate_.setChecked(preferences_.value("pixelationEnabled", false).toBool());
+    refreshSettings();
+  }
+
+  void saveSettings()
+  {
+    const auto selected = selectedBuffer();
+    preferences_.setValue("delaySeconds", selected.delaySeconds);
+    preferences_.setValue("resolution", selected.resolution);
+    preferences_.setValue("bufferQuality", selected.quality);
+    preferences_.setValue("pixelationStrength", strength_.value());
+    preferences_.setValue("pixelationEnabled", pixelate_.isChecked());
+  }
+
+  void refreshSettings()
+  {
+    settings_.setText(QString("Settings · %1 s").arg(delay_.value()));
+    pixelate_.setText(pixelate_.isChecked() ? "Pixelation on" : "Pixelation off");
+    qualityLabel_.setText(QString("Buffer quality · %1").arg(quality_.value()));
+    strengthLabel_.setText(QString("Pixelation strength · %1 px").arg(strength_.value()));
+    nextArmNote_.setVisible(buffer_ && selectedBuffer() != armedSettings_);
+  }
+
   static void captureVideo(void *data, video_data *frame)
   {
     auto &dock = *static_cast<StreamdelayDock *>(data);
@@ -130,7 +225,10 @@ private:
       return;
     }
 
-    const auto scale = std::min({1.0, 1280.0 / program.output_width, 720.0 / program.output_height});
+    armedSettings_ = selectedBuffer();
+    const auto scale = std::min(
+      {1.0, double(armedSettings_.resolution.width()) / program.output_width,
+       double(armedSettings_.resolution.height()) / program.output_height});
     width_ = std::max(2, static_cast<int>(program.output_width * scale) & ~1);
     height_ = std::max(2, static_cast<int>(program.output_height * scale) & ~1);
     const auto fps = static_cast<double>(program.fps_num) / program.fps_den;
@@ -159,7 +257,7 @@ private:
     }
     obs_output_set_media(camera_, video_, nullptr);
     try {
-      buffer_ = std::make_unique<DelayBuffer>();
+      buffer_ = std::make_unique<DelayBuffer>(armedSettings_.delaySeconds * secondNs, armedSettings_.quality);
     } catch (...) {
       releaseCamera();
       status_.setText("Could not start the video buffer.");
@@ -179,9 +277,11 @@ private:
     armedAt_ = os_gettime_ns();
     obs_add_raw_video_callback2(&conversion, frameDivisor, captureVideo, this);
     arm_.setEnabled(false);
-    status_.setText("Buffering 30 s");
+    status_.setText(QString("Buffering %1 s").arg(armedSettings_.delaySeconds));
+    refreshSettings();
     timer_.start(std::clamp(static_cast<int>(1000.0 / fps), 1, 100));
-    blog(LOG_INFO, "[streamdelay-v2] Armed %dx%d, 30-second video buffer", width_, height_);
+    blog(LOG_INFO, "[streamdelay-v2] Armed %dx%d, %d-second video buffer, quality %d", width_, height_,
+         armedSettings_.delaySeconds, armedSettings_.quality);
   }
 
   void cutCamera(const char *message)
@@ -211,6 +311,7 @@ private:
     unlockBuiltInControls();
     timer_.stop();
     arm_.setEnabled(true);
+    refreshSettings();
   }
 
   void releaseCamera()
@@ -243,7 +344,7 @@ private:
     const auto now = os_gettime_ns();
     const auto state = buffer_->snapshot();
     if (state.fault != DelayBuffer::Fault::None) {
-      cutCamera(state.fault == DelayBuffer::Fault::Storage ? "Video buffer limit reached. Feed cut."
+      cutCamera(state.fault == DelayBuffer::Fault::Storage ? "Buffer full. Feed cut. Lower resolution or quality."
                                                         : "Video buffer failed. Feed cut.");
       return;
     }
@@ -252,13 +353,14 @@ private:
       cutCamera("OBS video stopped. Feed cut.");
       return;
     }
+    const auto delayNs = buffer_->delayNs();
     if (state.image.isNull()) {
       const auto age = state.firstCapture && now >= state.firstCapture ? now - state.firstCapture : 0;
-      const auto remaining = age < DelayBuffer::delayNs ? DelayBuffer::delayNs - age : 0;
-      status_.setText(QString("Buffering %1 s").arg((remaining + 999'999'999) / 1'000'000'000));
+      const auto remaining = age < delayNs ? delayNs - age : 0;
+      status_.setText(QString("Buffering %1 s").arg((remaining + secondNs - 1) / secondNs));
       return;
     }
-    if (now > state.playbackCapture && now - state.playbackCapture > DelayBuffer::delayNs + captureTimeoutNs) {
+    if (now > state.playbackCapture && now - state.playbackCapture > delayNs + captureTimeoutNs) {
       cutCamera("Delayed video stopped. Feed cut.");
       return;
     }
@@ -269,7 +371,8 @@ private:
         return;
       }
       cameraStarted_ = true;
-      blog(LOG_INFO, "[streamdelay-v2] Virtual camera running from the 30-second buffer");
+      blog(LOG_INFO, "[streamdelay-v2] Virtual camera running from the %d-second buffer",
+           armedSettings_.delaySeconds);
     } else if (!obs_output_active(camera_)) {
       cutCamera("Virtual camera stopped. Feed cut.");
       return;
@@ -287,7 +390,8 @@ private:
       }
     }
     sendFrame(frame);
-    status_.setText(pixelate_.isChecked() ? "Live · 30 s behind · Pixelated" : "Live · 30 s behind");
+    const auto live = QString("Live · %1 s behind").arg(armedSettings_.delaySeconds);
+    status_.setText(pixelate_.isChecked() ? live + " · Pixelated" : live);
   }
 
   void sendFrame(const QImage &image)
@@ -334,8 +438,16 @@ private:
   QPushButton pixelate_{"Pixelation off"};
   QToolButton settings_;
   QWidget options_;
-  QLabel strengthLabel_{"Strength   20 px"};
+  QSlider delaySlider_{Qt::Horizontal};
+  QSpinBox delay_;
+  QComboBox resolution_;
+  QLabel qualityLabel_;
+  QSlider quality_{Qt::Horizontal};
+  QLabel strengthLabel_;
   QSlider strength_{Qt::Horizontal};
+  QLabel nextArmNote_{"Buffer changes apply the next time you arm."};
+  QSettings preferences_{settingsPath(), QSettings::IniFormat};
+  BufferSettings armedSettings_;
   QTimer timer_;
   QPointer<QWidget> builtIn_[2];
   bool builtInEnabled_[2]{};
@@ -385,5 +497,5 @@ MODULE_EXPORT const char *obs_module_name()
 
 MODULE_EXPORT const char *obs_module_description()
 {
-  return "30-second delayed OBS Virtual Camera with an immediate feed cut.";
+  return "Adjustable OBS Virtual Camera delay with an immediate feed cut.";
 }

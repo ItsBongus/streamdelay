@@ -1,18 +1,19 @@
 # Streamdelay V2 for OBS
 
-One OBS Studio window provides a 30-second delayed video feed through the standard **OBS Virtual Camera** device. The Streamdelay dock controls that feed.
+One OBS Studio window provides an adjustable delayed video feed through the standard **OBS Virtual Camera** device. The Streamdelay dock controls that feed.
 
 ## Install on Windows x64
 
 1. Close OBS Studio. Extract the ZIP. Copy the entire **streamdelay-v2** folder into **%ProgramData%\obs-studio\plugins**. Windows may ask for administrator permission.
 2. Open OBS Studio 33.0.3 and select **Docks → Streamdelay**. OBS Virtual Camera must already be installed. The normal OBS Studio installer includes it.
-3. Set up the OBS Program scene, then click **Arm camera** in the Streamdelay dock. The dock counts down until the camera has a full 30 seconds of video. In the receiving application, select **OBS Virtual Camera** once the dock says **Live**.
-4. Use **Pixelation off/on** to switch pixelation on the delayed output. Expand **Pixelation settings** to set the block size.
-5. Press **CUT FEED** to stop the camera and discard the buffer. Press **Arm camera** to start a fresh 30-second countdown.
+3. In **Settings**, choose **Delay** using the slider or type an exact number of seconds. The range is 1–120 seconds and the default is 30. The menu also contains **Buffer resolution**, **Buffer quality**, and **Pixelation strength**.
+4. Set up the OBS Program scene, then click **Arm camera**. The webcam starts after the full selected delay. In the receiving application, select **OBS Virtual Camera** once the dock says **Live**.
+5. Use **Pixelation off/on** and the strength slider to change the live delayed output. Delay, resolution, and quality changes take effect the next time you arm. The dock saves your settings between OBS sessions.
+6. Press **CUT FEED** to stop the camera and discard the buffer. Arm again to refill it using your selected delay.
 
 Use the Streamdelay dock to start this feed. OBS's regular **Start Virtual Camera** control sends the output configured in OBS's own Virtual Camera settings.
 
-The plugin sends video only. It caps buffered video at 1280×720 and 30 unique frames per second, preserving the Program output's aspect ratio. The buffer is stored as compressed frames in RAM and cuts the feed if it runs out of space or the picture stops arriving. A receiving app can retain a frame it has already received.
+The plugin sends video only. It preserves the Program output's aspect ratio and caps buffered video at the selected resolution and 30 unique frames per second. The buffer stores up to 256 MiB of compressed frames in RAM. Lower the resolution or quality when longer delays need more memory. The plugin cuts the feed if its buffer fills or the picture stops arriving. A receiving app can retain a frame it has already received.
 
 For a portable OBS installation, put the **streamdelay-v2** folder into **plugins** in the portable OBS root.
 
