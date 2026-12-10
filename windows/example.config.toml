@@ -1,0 +1,14 @@
+apiHostname = "127.0.0.1"
+apiPort = 8404
+apiKey = "change-me"
+srtInUri = "srt://127.0.0.1:5000?mode=listener"
+outUri = "srt://127.0.0.1:5001?mode=listener"
+delaySeconds = 15
+width = 1920
+height = 1080
+bitrate = 4500
+encoder = "x264"
+x264Preset = "veryfast"
+pixelizeScale = 20
+overlayImg = "example.overlay.png"
+start = true

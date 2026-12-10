@@ -28,8 +28,7 @@ interface PipelineStatusEvent {
 }
 
 function gstEscape(str: string): string {
-  // GStreamer interpets backslashes as escapes, so we need to escape them when passing them into pipeline syntax (such as for windows paths).
-  return str.replace(/\\/g, '\\\\')
+  return str.replace(/[\\"]/g, '\\$&')
 }
 
 const pipelineMachine = setup({
@@ -161,7 +160,7 @@ const pipelineMachine = setup({
             ! videoscale
             ! video/x-raw,width=${pixelizedWidth},height=${pixelizedHeight}
             ! videoscale method=nearest-neighbour ! video/x-raw,width=${width},height=${height}
-            ! gdkpixbufoverlay location=${gstEscape(overlayImg)}
+            ! gdkpixbufoverlay location="${gstEscape(overlayImg)}"
             ! vfun.
           funnel name=vfun ! ${dropQueue} name=videoqueue ${videoEncodePipeline}
 
@@ -317,6 +316,7 @@ const pipelineMachine = setup({
           states: {
             active: {},
             deactivating: {
+              on: { CENSOR: 'active' },
               after: {
                 STREAM_DELAY: { target: '#pipeline.censorship.normal' },
               },

@@ -10,6 +10,8 @@ A UI is currently not provided. The `streamdelay` package is designed to run as 
 
 ## Setup
 
+For the Windows package and OBS Studio setup, see [Streamdelay for Windows](windows/README.md).
+
 ### Binaries
 
 Binaries may be available via the [releases page](https://github.com/chromakode/streamdelay/releases). You will need to [install the GStreamer runtime](https://gstreamer.freedesktop.org/download/) for your platform.
