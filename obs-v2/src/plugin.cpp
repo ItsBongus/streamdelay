@@ -4,6 +4,7 @@
 #include <obs-module.h>
 #include <obs-frontend-api.h>
 #include <media-io/video-frame.h>
+#include <util/config-file.h>
 #include <util/platform.h>
 
 #include <QComboBox>
@@ -29,6 +30,7 @@ OBS_DECLARE_MODULE()
 
 namespace {
 constexpr auto dockId = "streamdelay-v2";
+constexpr auto cutHotkeyName = "Streamdelay.CutFeed";
 constexpr auto virtualCameraId = "virtualcam_output";
 constexpr uint64_t secondNs = 1'000'000'000;
 constexpr uint64_t captureTimeoutNs = 2 * secondNs;
@@ -119,6 +121,7 @@ public:
     strength_.setAccessibleName("Pixelation strength");
     options->addWidget(&strengthLabel_);
     options->addWidget(&strength_);
+
     nextArmNote_.setWordWrap(true);
     options->addWidget(&nextArmNote_);
     options_.hide();
@@ -146,10 +149,15 @@ public:
     connect(&quality_, &QSlider::valueChanged, this, changed);
     connect(&strength_, &QSlider::valueChanged, this, changed);
     connect(&pixelate_, &QPushButton::toggled, this, changed);
+    cutHotkey_ = obs_hotkey_register_frontend(
+      cutHotkeyName, "Streamdelay CUT FEED", cutHotkeyPressed, this);
+    loadCutHotkey();
   }
 
   ~StreamdelayDock() override
   {
+    if (cutHotkey_ != OBS_INVALID_HOTKEY_ID)
+      obs_hotkey_unregister(cutHotkey_);
     cutCamera("Camera off");
     // The Windows output finishes a stop on the next frame it receives.
     for (int attempt = 0; camera_ && obs_output_active(camera_) && attempt < 40; ++attempt) {
@@ -161,7 +169,28 @@ public:
     releaseCamera();
   }
 
+  void loadCutHotkey()
+  {
+    if (cutHotkey_ == OBS_INVALID_HOTKEY_ID)
+      return;
+    auto *profile = obs_frontend_get_profile_config();
+    const char *json = profile ? config_get_string(profile, "Hotkeys", cutHotkeyName) : nullptr;
+    auto *bindingData = json ? obs_data_create_from_json(json) : nullptr;
+    auto *bindings = bindingData ? obs_data_get_array(bindingData, "bindings") : nullptr;
+    obs_hotkey_load(cutHotkey_, bindings);
+    obs_data_array_release(bindings);
+    obs_data_release(bindingData);
+  }
+
 private:
+  static void cutHotkeyPressed(void *data, obs_hotkey_id, obs_hotkey_t *, bool pressed)
+  {
+    if (pressed) {
+      auto *dock = static_cast<StreamdelayDock *>(data);
+      QMetaObject::invokeMethod(&dock->cut_, [dock] { dock->cut_.click(); }, Qt::QueuedConnection);
+    }
+  }
+
   BufferSettings selectedBuffer() const
   {
     return {delay_.value(), resolution_.currentData().toSize(), quality_.value()};
@@ -447,6 +476,7 @@ private:
   QSlider strength_{Qt::Horizontal};
   QLabel nextArmNote_{"Buffer changes apply the next time you arm."};
   QSettings preferences_{settingsPath(), QSettings::IniFormat};
+  obs_hotkey_id cutHotkey_ = OBS_INVALID_HOTKEY_ID;
   BufferSettings armedSettings_;
   QTimer timer_;
   QPointer<QWidget> builtIn_[2];
@@ -468,6 +498,8 @@ void frontendEvent(obs_frontend_event event, void *)
     dock = new StreamdelayDock;
     if (!obs_frontend_add_dock_by_id(dockId, "Streamdelay", dock))
       delete dock.data();
+  } else if (event == OBS_FRONTEND_EVENT_PROFILE_CHANGED && dock) {
+    dock->loadCutHotkey();
   } else if (event == OBS_FRONTEND_EVENT_EXIT && dock) {
     obs_frontend_remove_dock(dockId);
     delete dock.data();
