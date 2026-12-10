@@ -8,6 +8,8 @@
 #include <util/platform.h>
 
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QImageWriter>
 #include <QLabel>
 #include <QPointer>
@@ -49,7 +51,6 @@ struct BufferSettings {
   int delaySeconds = 30;
   QSize resolution = {1280, 720};
   int quality = 72;
-  bool operator==(const BufferSettings &) const = default;
 };
 
 enum class CameraState { Idle, Started, Stopping, Stopped };
@@ -77,32 +78,49 @@ public:
     arm_.setObjectName("streamdelayArm");
     pixelate_.setObjectName("streamdelayPixelate");
     pixelate_.setCheckable(true);
+    cameraGear_.setObjectName("streamdelayCameraSettings");
+    pixelationGear_.setObjectName("streamdelayPixelationSettings");
+    const auto setupGear = [this](QToolButton &gear, QDialog &dialog, const QString &title) {
+      gear.setProperty("class", "icon-gear");
+      gear.setIcon(QIcon(":/settings/images/settings/general.svg"));
+      gear.setToolTip(title);
+      gear.setAccessibleName(title);
+      dialog.setWindowTitle(title);
+      connect(&gear, &QToolButton::clicked, &dialog, [&dialog] {
+        dialog.show();
+        dialog.raise();
+        dialog.activateWindow();
+      });
+    };
+    setupGear(cameraGear_, cameraSettings_, "Camera settings");
+    setupGear(pixelationGear_, pixelationSettings_, "Pixelation settings");
+
     auto *controls = new QHBoxLayout;
     controls->addWidget(&arm_, 1);
+    controls->addWidget(&cameraGear_);
     controls->addWidget(&pixelate_, 1);
+    controls->addWidget(&pixelationGear_);
     layout->addLayout(controls);
+    layout->addStretch();
 
-    settings_.setObjectName("streamdelaySettings");
-    settings_.setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    settings_.setArrowType(Qt::RightArrow);
-    settings_.setCheckable(true);
-    layout->addWidget(&settings_);
-    auto *options = new QVBoxLayout(&options_);
-    options->setContentsMargins(4, 4, 4, 4);
+    cameraSettings_.setObjectName("streamdelayCameraDialog");
+    auto *cameraOptions = new QVBoxLayout(&cameraSettings_);
+    cameraOptions->setSizeConstraint(QLayout::SetFixedSize);
 
     delay_.setObjectName("streamdelayDelaySeconds");
     delay_.setAccessibleName("Delay in seconds");
     delay_.setRange(1, 120);
     delay_.setSuffix(" s");
     delay_.setKeyboardTracking(false);
+    delaySlider_.setMinimumWidth(160);
     delaySlider_.setAccessibleName("Delay in seconds");
     delaySlider_.setRange(delay_.minimum(), delay_.maximum());
     delaySlider_.setTracking(false);
     auto *delayRow = new QHBoxLayout;
     delayRow->addWidget(&delaySlider_, 1);
     delayRow->addWidget(&delay_);
-    options->addWidget(new QLabel("Delay"));
-    options->addLayout(delayRow);
+    cameraOptions->addWidget(new QLabel("Delay"));
+    cameraOptions->addLayout(delayRow);
 
     resolution_.setObjectName("streamdelayResolution");
     resolution_.setAccessibleName("Buffer resolution");
@@ -110,37 +128,37 @@ public:
     resolution_.addItem("480p", QSize(854, 480));
     resolution_.addItem("360p", QSize(640, 360));
     resolution_.setToolTip("A lower resolution uses less buffer memory.");
-    options->addWidget(new QLabel("Buffer resolution"));
-    options->addWidget(&resolution_);
+    cameraOptions->addWidget(new QLabel("Buffer resolution"));
+    cameraOptions->addWidget(&resolution_);
 
     quality_.setObjectName("streamdelayQuality");
     quality_.setAccessibleName("Buffer quality");
     quality_.setRange(35, 90);
     quality_.setToolTip("Lower JPEG quality uses less buffer memory.");
-    options->addWidget(&qualityLabel_);
-    options->addWidget(&quality_);
+    cameraOptions->addWidget(&qualityLabel_);
+    cameraOptions->addWidget(&quality_);
+    cameraOptions->addWidget(new QLabel("Applies on next arm"));
+    auto *cameraButtons = new QDialogButtonBox(QDialogButtonBox::Close);
+    cameraOptions->addWidget(cameraButtons);
+    connect(cameraButtons, &QDialogButtonBox::rejected, &cameraSettings_, &QDialog::reject);
 
+    pixelationSettings_.setObjectName("streamdelayPixelationDialog");
+    auto *pixelationOptions = new QVBoxLayout(&pixelationSettings_);
+    pixelationOptions->setSizeConstraint(QLayout::SetFixedSize);
     strength_.setObjectName("streamdelayStrength");
+    strength_.setMinimumWidth(160);
     strength_.setRange(4, 64);
     strength_.setAccessibleName("Pixelation strength");
-    options->addWidget(&strengthLabel_);
-    options->addWidget(&strength_);
-
-    nextArmNote_.setWordWrap(true);
-    options->addWidget(&nextArmNote_);
-    options_.hide();
-    layout->addWidget(&options_);
-    layout->addStretch();
+    pixelationOptions->addWidget(&strengthLabel_);
+    pixelationOptions->addWidget(&strength_);
+    auto *pixelationButtons = new QDialogButtonBox(QDialogButtonBox::Close);
+    pixelationOptions->addWidget(pixelationButtons);
+    connect(pixelationButtons, &QDialogButtonBox::rejected, &pixelationSettings_, &QDialog::reject);
 
     timer_.setTimerType(Qt::PreciseTimer);
     connect(&timer_, &QTimer::timeout, this, [this] { updateCamera(); });
     connect(&arm_, &QPushButton::clicked, this, [this] { armCamera(); });
     connect(&cut_, &QPushButton::clicked, this, [this] { cutCamera(blankStatus); });
-    connect(&settings_, &QToolButton::toggled, this, [this](bool open) {
-      settings_.setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-      options_.setVisible(open);
-    });
-
     restoreSettings();
     connect(&delaySlider_, &QSlider::valueChanged, &delay_, &QSpinBox::setValue);
     connect(&delay_, &QSpinBox::valueChanged, &delaySlider_, &QSlider::setValue);
@@ -237,11 +255,9 @@ private:
 
   void refreshSettings()
   {
-    settings_.setText(QString("Settings · %1 s").arg(delay_.value()));
     pixelate_.setText(pixelate_.isChecked() ? "Pixelation on" : "Pixelation off");
     qualityLabel_.setText(QString("Buffer quality · %1").arg(quality_.value()));
     strengthLabel_.setText(QString("Pixelation strength · %1 px").arg(strength_.value()));
-    nextArmNote_.setVisible(buffer_ && selectedBuffer() != armedSettings_);
   }
 
   static void captureVideo(void *data, video_data *frame)
@@ -329,7 +345,6 @@ private:
     obs_add_raw_video_callback2(&conversion, frameDivisor, captureVideo, this);
     arm_.setEnabled(false);
     status_.setText(QString("Buffering %1 s").arg(armedSettings_.delaySeconds));
-    refreshSettings();
     timer_.start(std::clamp(static_cast<int>(1000.0 / fps), 1, 100));
     blog(LOG_INFO, "[streamdelay-v2] Armed %dx%d, %d-second video buffer, quality %d", width_, height_,
          armedSettings_.delaySeconds, armedSettings_.quality);
@@ -373,7 +388,6 @@ private:
     timer_.stop();
     arm_.setEnabled(true);
     status_.setText(stopStatus_);
-    refreshSettings();
   }
 
   void releaseCamera()
@@ -464,8 +478,7 @@ private:
       }
     }
     sendFrame(frame);
-    const auto live = QString("Live · %1 s behind").arg(armedSettings_.delaySeconds);
-    status_.setText(pixelate_.isChecked() ? live + " · Pixelated" : live);
+    status_.setText("Live");
   }
 
   void sendFrame(const QImage &image)
@@ -510,8 +523,10 @@ private:
   QPushButton cut_{"CUT FEED"};
   QPushButton arm_{"Arm camera"};
   QPushButton pixelate_{"Pixelation off"};
-  QToolButton settings_;
-  QWidget options_;
+  QToolButton cameraGear_;
+  QToolButton pixelationGear_;
+  QDialog cameraSettings_{this};
+  QDialog pixelationSettings_{this};
   QSlider delaySlider_{Qt::Horizontal};
   QSpinBox delay_;
   QComboBox resolution_;
@@ -519,7 +534,6 @@ private:
   QSlider quality_{Qt::Horizontal};
   QLabel strengthLabel_;
   QSlider strength_{Qt::Horizontal};
-  QLabel nextArmNote_{"Buffer changes apply the next time you arm."};
   QSettings preferences_{settingsPath(), QSettings::IniFormat};
   obs_hotkey_id cutHotkey_ = OBS_INVALID_HOTKEY_ID;
   BufferSettings armedSettings_;
